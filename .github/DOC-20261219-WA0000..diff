@@ -1,0 +1,1829 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index a88f7ec..2f1575c 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -54,13 +54,16 @@ android {
+ 
+     buildTypes {
+         release {
++            // Review build: installable next to the official app (own package id and name), signed
++            // with the debug key since no release keystore is set up here.
++            applicationIdSuffix = ".custom"
+             isMinifyEnabled = true
+             isShrinkResources = true
+             proguardFiles(
+                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                 "proguard-rules.pro"
+             )
+-            signingConfig = signingConfigs.getByName("release")
++            signingConfig = signingConfigs.getByName("debug")
+         }
+         debug {
+             applicationIdSuffix = ".debug"
+diff --git a/android/app/src/release/google-services.json b/android/app/src/release/google-services.json
+new file mode 100644
+index 0000000..3b71873
+--- /dev/null
++++ b/android/app/src/release/google-services.json
+@@ -0,0 +1,46 @@
++{
++  "project_info": {
++    "project_number": "974101866555",
++    "project_id": "lichessv2",
++    "storage_bucket": "lichessv2.appspot.com"
++  },
++  "client": [
++    {
++      "client_info": {
++        "mobilesdk_app_id": "1:974101866555:android:91f3475b526b436bb8541e",
++        "android_client_info": {
++          "package_name": "org.lichess.mobileV2.custom"
++        }
++      },
++      "oauth_client": [
++        {
++          "client_id": "974101866555-om4jq3npgepplk0fihrldnhuso1gm7k0.apps.googleusercontent.com",
++          "client_type": 3
++        }
++      ],
++      "api_key": [
++        {
++          "current_key": "AIzaSyDQI6NZ5CM8xpuq9jfM0-D4Tq6fYfsaSh0"
++        }
++      ],
++      "services": {
++        "appinvite_service": {
++          "other_platform_oauth_client": [
++            {
++              "client_id": "974101866555-om4jq3npgepplk0fihrldnhuso1gm7k0.apps.googleusercontent.com",
++              "client_type": 3
++            },
++            {
++              "client_id": "974101866555-8ag66ua0p0pn1ab7u982i58a9iubhbod.apps.googleusercontent.com",
++              "client_type": 2,
++              "ios_info": {
++                "bundle_id": "org.lichess.mobileV2"
++              }
++            }
++          ]
++        }
++      }
++    }
++  ],
++  "configuration_version": "1"
++}
+\ No newline at end of file
+diff --git a/android/app/src/release/res/values/strings.xml b/android/app/src/release/res/values/strings.xml
+new file mode 100644
+index 0000000..f97f68f
+--- /dev/null
++++ b/android/app/src/release/res/values/strings.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="app_name">Lichess Review</string>
++</resources>
+diff --git a/lib/src/model/analysis/game_review.dart b/lib/src/model/analysis/game_review.dart
+new file mode 100644
+index 0000000..1ab2359
+--- /dev/null
++++ b/lib/src/model/analysis/game_review.dart
+@@ -0,0 +1,197 @@
++import 'dart:math' as math;
++
++import 'package:dartchess/dartchess.dart';
++import 'package:fast_immutable_collections/fast_immutable_collections.dart';
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
++import 'package:lichess_mobile/src/model/analysis/sacrifice_detector.dart';
++import 'package:lichess_mobile/src/model/common/eval.dart';
++import 'package:lichess_mobile/src/model/common/uci.dart';
++import 'package:meta/meta.dart';
++
++/// Gives the engine lines of [position], which is reached by the moves of [path].
++///
++/// Null when the engine has nothing to say about it.
++typedef ReviewLinesAnalyser = Future<IList<PvData>?> Function(Position position, UciPath path);
++
++/// A move of the mainline, with the positions before and after it.
++@immutable
++class MainlineMove {
++  const MainlineMove({
++    required this.before,
++    required this.after,
++    required this.move,
++    required this.path,
++    required this.isBook,
++  });
++
++  /// The position the move is played from.
++  final Position before;
++
++  /// The position the move leads to.
++  final Position after;
++
++  /// The move played.
++  final Move move;
++
++  /// The path to [after].
++  final UciPath path;
++
++  /// Whether the move is known to the opening book, see [MoveReviewInput.isBook].
++  final bool isBook;
++}
++
++/// A judged move of the mainline.
++@immutable
++class ReviewedMove {
++  const ReviewedMove({
++    required this.ply,
++    required this.mover,
++    required this.san,
++    required this.review,
++    required this.isBook,
++  });
++
++  /// The ply of the position after the move, which is also the ply of the tree node.
++  final int ply;
++
++  /// The side that played the move.
++  final Side mover;
++
++  /// The move in SAN notation.
++  final String san;
++
++  final MoveReview review;
++
++  /// Whether the move was a book move, which is left out of the accuracy.
++  final bool isBook;
++
++  MoveClassification get classification => review.classification;
++}
++
++/// Runs the classifier over the mainline.
++///
++/// The engine is asked once for every position of the mainline, the start and every position
++/// after a move, and each move is judged from the lines of the position before and after it. The
++/// lines of the root are needed too: the first move can only be judged from there.
++///
++/// Positions that are game over have no lines and are not asked about: the classifier judges the
++/// result instead. A move whose lines are missing is left out of the result.
++///
++/// [isCancelled] is checked between positions, and [onProgress] is told how many positions are
++/// done out of how many.
++Future<IList<ReviewedMove>> reviewMainline({
++  required Position root,
++  required IList<MainlineMove> moves,
++  required ReviewLinesAnalyser analyse,
++  bool Function()? isCancelled,
++  void Function(int done, int total)? onProgress,
++}) async {
++  final positions = [root, ...moves.map((m) => m.after)];
++  final paths = [UciPath.empty, ...moves.map((m) => m.path)];
++  final total = positions.length;
++
++  final lines = <IList<PvData>?>[];
++  for (var k = 0; k < total; k++) {
++    if (isCancelled?.call() == true) return const IListConst([]);
++    final position = positions[k];
++    lines.add(position.isGameOver ? null : await analyse(position, paths[k]));
++    onProgress?.call(k + 1, total);
++  }
++
++  final classifier = const MoveClassifier();
++  final reviewed = <ReviewedMove>[];
++  MoveClassification? previous;
++
++  for (var i = 0; i < moves.length; i++) {
++    final mainline = moves[i];
++    final before = mainline.before;
++    final after = mainline.after;
++
++    final isRecapture = i > 0 && _isRecaptureOf(moves[i - 1], mainline.move);
++
++    final review = classifier.classify(
++      MoveReviewInput(
++        mover: before.turn,
++        playedMove: mainline.move.uci,
++        linesBefore: lines[i] ?? const IListConst([]),
++        linesAfter: after.isGameOver ? null : lines[i + 1],
++        isGameOverAfter: after.isGameOver,
++        winnerAfter: after.outcome?.winner,
++        isBook: mainline.isBook,
++        isSacrifice: isMaterialSacrifice(before, mainline.move),
++        isRecapture: isRecapture,
++        opponentPreviousClassification: previous,
++      ),
++    );
++    if (review == null) continue;
++
++    reviewed.add(
++      ReviewedMove(
++        ply: after.ply,
++        mover: before.turn,
++        san: _sanOf(before, mainline.move),
++        review: review,
++        isBook: mainline.isBook,
++      ),
++    );
++    previous = review.classification;
++  }
++
++  return reviewed.toIList();
++}
++
++/// Whether [move] takes back on the square where the move before it captured.
++bool _isRecaptureOf(MainlineMove previous, Move move) {
++  final previousMove = previous.move;
++  final wasCapture = previous.before.board.pieceAt(previousMove.to) != null;
++  return wasCapture && move.to == previousMove.to;
++}
++
++String _sanOf(Position before, Move move) {
++  final (_, san) = before.makeSanUnchecked(move);
++  return san;
++}
++
++/// The accuracy of one move, from the win percent it loses, in 0 to 100.
++///
++/// This is the per-move formula Lichess uses for its accuracy. Chess.com uses its own numbers,
++/// so the values are not comparable.
++double moveAccuracy(double winPercentLoss) {
++  final value = 103.1668 * math.exp(-0.04354 * winPercentLoss) - 3.1669;
++  return value.clamp(0.0, 100.0);
++}
++
++/// What one side did in a game review.
++@immutable
++class ReviewSideSummary {
++  const ReviewSideSummary({required this.counts, required this.accuracy});
++
++  /// How many moves got each classification, book moves included.
++  final IMap<MoveClassification, int> counts;
++
++  /// The average of [moveAccuracy] over the moves that are not book moves, null when there are
++  /// none.
++  final double? accuracy;
++
++  int countOf(MoveClassification classification) => counts[classification] ?? 0;
++}
++
++typedef GameReviewSummary = ({ReviewSideSummary white, ReviewSideSummary black});
++
++GameReviewSummary summarizeGameReview(IList<ReviewedMove> moves) {
++  ReviewSideSummary summaryFor(Side side) {
++    final mine = moves.where((m) => m.mover == side).toList();
++    final counts = <MoveClassification, int>{};
++    for (final move in mine) {
++      counts[move.classification] = (counts[move.classification] ?? 0) + 1;
++    }
++    final scored = mine.where((m) => !m.isBook).toList();
++    final accuracy = scored.isEmpty
++        ? null
++        : scored.map((m) => moveAccuracy(m.review.winPercentLoss)).reduce((a, b) => a + b) /
++              scored.length;
++    return ReviewSideSummary(counts: counts.toIMap(), accuracy: accuracy);
++  }
++
++  return (white: summaryFor(Side.white), black: summaryFor(Side.black));
++}
+diff --git a/lib/src/model/analysis/game_review_provider.dart b/lib/src/model/analysis/game_review_provider.dart
+new file mode 100644
+index 0000000..d14547e
+--- /dev/null
++++ b/lib/src/model/analysis/game_review_provider.dart
+@@ -0,0 +1,215 @@
++import 'dart:async';
++
++import 'package:dartchess/dartchess.dart';
++import 'package:fast_immutable_collections/fast_immutable_collections.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:lichess_mobile/src/model/analysis/analysis_controller.dart';
++import 'package:lichess_mobile/src/model/analysis/game_review.dart';
++import 'package:lichess_mobile/src/model/common/eval.dart';
++import 'package:lichess_mobile/src/model/common/node.dart';
++import 'package:lichess_mobile/src/model/common/uci.dart';
++import 'package:lichess_mobile/src/model/engine/engine_budget.dart';
++import 'package:lichess_mobile/src/model/engine/evaluation_preferences.dart';
++import 'package:lichess_mobile/src/model/engine/position_evaluator.dart';
++import 'package:lichess_mobile/src/model/engine/work.dart';
++import 'package:meta/meta.dart';
++
++/// How long the engine searches each position of a game review.
++///
++/// The engine is stopped after this, whatever depth it has reached. If nothing is found by then, the
++/// search is given one more time before the position is left out.
++const Duration kReviewSearchTime = Duration(milliseconds: 1500);
++
++/// The number of lines the engine computes for each position of a review.
++///
++/// Two are needed to tell a best move from a great or brilliant one.
++const int kReviewMultiPv = 2;
++
++@immutable
++class GameReviewState {
++  const GameReviewState({
++    required this.isRunning,
++    required this.done,
++    required this.total,
++    required this.moves,
++  });
++
++  const GameReviewState.idle()
++    : isRunning = false,
++      done = 0,
++      total = 0,
++      moves = const IListConst([]);
++
++  /// Whether a review is being computed.
++  final bool isRunning;
++
++  /// How many positions are done, out of [total].
++  final int done;
++  final int total;
++
++  /// The judged moves of the mainline, empty until the review is finished.
++  final IList<ReviewedMove> moves;
++
++  /// Whether a finished review is available.
++  bool get hasResult => !isRunning && total > 0;
++
++  /// The classification of each judged move, by the ply of the position after it.
++  IMap<int, MoveClassification> get classificationByPly => {
++    for (final move in moves) move.ply: move.classification,
++  }.toIMap();
++
++  GameReviewSummary get summary => summarizeGameReview(moves);
++
++  GameReviewState copyWithProgress({required int done, required int total}) => GameReviewState(
++    isRunning: isRunning,
++    done: done,
++    total: total,
++    moves: moves,
++  );
++}
++
++/// Runs and keeps the game review of one analysis.
++///
++/// The review walks the mainline of the analysis tree, which is the moves of the game as they are
++/// shown in the tree. It is cancelled when the screen is left.
++final gameReviewProvider = NotifierProvider.autoDispose
++    .family<GameReviewNotifier, GameReviewState, AnalysisOptions>(
++      GameReviewNotifier.new,
++      name: 'GameReviewProvider',
++    );
++
++class GameReviewNotifier(final AnalysisOptions options) extends Notifier<GameReviewState> {
++  bool _cancelled = false;
++
++  @override
++  GameReviewState build() {
++    ref.onDispose(() {
++      _cancelled = true;
++    });
++    return const GameReviewState.idle();
++  }
++
++  /// Starts the review of the mainline, unless one is running already.
++  Future<void> start() async {
++    if (state.isRunning) return;
++
++    final analysisState = ref.read(analysisControllerProvider(options)).requireValue;
++    final tree = ref.read(analysisControllerProvider(options).notifier).positionTree;
++    final context = analysisState.evaluationContext;
++
++    final moves = _mainlineMoves(tree);
++    final total = moves.length + 1;
++
++    _cancelled = false;
++    state = GameReviewState(isRunning: true, done: 0, total: total, moves: const IListConst([]));
++
++    final evaluator = ref.read(positionEvaluatorProvider(context).notifier);
++    final keepEvaluatorAlive = ref.listen(positionEvaluatorProvider(context), (_, _) {});
++    final budget = ref.read(engineBudgetProvider);
++    final threads = budget.analysisThreads(
++      ref.read(engineEvaluationPreferencesProvider).numEngineCores,
++    );
++
++    Future<IList<PvData>?> analyse(Position position, UciPath path) {
++      final work = EvalWork(
++        id: context.id,
++        variant: context.variant,
++        threads: threads,
++        path: path,
++        searchTime: kReviewSearchTime,
++        multiPv: kReviewMultiPv,
++        threatMode: false,
++        initialPosition: context.initialPosition,
++        steps: tree.branchesOn(path).map(Step.fromNode).toIList(),
++      );
++      return _searchLines(evaluator, work);
++    }
++
++    IList<ReviewedMove> reviewed = const IListConst([]);
++    try {
++      reviewed = await reviewMainline(
++        root: tree.position,
++        moves: moves,
++        analyse: analyse,
++        isCancelled: () => _cancelled,
++        onProgress: (done, total) {
++          if (ref.mounted) state = state.copyWithProgress(done: done, total: total);
++        },
++      );
++    } finally {
++      keepEvaluatorAlive.close();
++      evaluator.stop();
++    }
++
++    if (!ref.mounted) return;
++    state = GameReviewState(
++      isRunning: false,
++      done: total,
++      total: total,
++      moves: _cancelled ? const IListConst([]) : reviewed,
++    );
++  }
++
++  /// Stops a running review. Its positions are not kept.
++  void cancel() {
++    _cancelled = true;
++  }
++
++  /// Walks the mainline of [tree] and returns its moves, with the positions around them.
++  IList<MainlineMove> _mainlineMoves(Root tree) {
++    final moves = <MainlineMove>[];
++    var path = UciPath.empty;
++    var before = tree.position;
++    for (final branch in tree.mainline) {
++      path = path + branch.id;
++      moves.add(
++        MainlineMove(
++          before: before,
++          after: branch.position,
++          move: branch.sanMove.move,
++          path: path,
++          isBook: branch.opening != null,
++        ),
++      );
++      before = branch.position;
++    }
++    return moves.toIList();
++  }
++}
++
++/// Searches [work] for [kReviewSearchTime] and returns the lines the engine has at the end.
++///
++/// The evaluation stream does not end by itself, so the search is stopped on a timer. If the engine
++/// has no lines yet, the search is given one more [kReviewSearchTime] before giving up.
++Future<IList<PvData>?> _searchLines(PositionEvaluator evaluator, EvalWork work) {
++  final completer = Completer<IList<PvData>?>();
++  LocalEval? latest;
++  var extended = false;
++  late final StreamSubscription<EvalResult> subscription;
++  Timer? timer;
++
++  void finish() {
++    if (completer.isCompleted) return;
++    timer?.cancel();
++    subscription.cancel();
++    evaluator.stop();
++    final pvs = latest?.pvs;
++    completer.complete(pvs != null && pvs.isNotEmpty ? pvs : null);
++  }
++
++  void onTimeout() {
++    if (latest == null && !extended) {
++      extended = true;
++      timer = Timer(kReviewSearchTime, onTimeout);
++      return;
++    }
++    finish();
++  }
++
++  subscription = evaluator.evaluate(work).listen((result) {
++    latest = result.$2;
++  });
++  timer = Timer(kReviewSearchTime, onTimeout);
++
++  return completer.future;
++}
+diff --git a/lib/src/model/analysis/move_classifier.dart b/lib/src/model/analysis/move_classifier.dart
+new file mode 100644
+index 0000000..ac40ce1
+--- /dev/null
++++ b/lib/src/model/analysis/move_classifier.dart
+@@ -0,0 +1,250 @@
++import 'dart:math' as math;
++
++import 'package:dartchess/dartchess.dart';
++import 'package:fast_immutable_collections/fast_immutable_collections.dart';
++import 'package:lichess_mobile/src/model/analysis/win_percent.dart';
++import 'package:lichess_mobile/src/model/common/chess.dart';
++import 'package:lichess_mobile/src/model/common/eval.dart';
++import 'package:meta/meta.dart';
++
++// All thresholds below are in win percent points (see [winPercent]), measured from the point of
++// view of the side that moved.
++
++/// A move that loses less than this is excellent (exclusive upper bound).
++const double kExcellentMaxLoss = 2.0;
++
++/// A move that loses less than this is good (exclusive upper bound).
++const double kGoodMaxLoss = 5.0;
++
++/// A move that loses less than this is an inaccuracy (exclusive upper bound).
++const double kInaccuracyMaxLoss = 10.0;
++
++/// A move that loses less than this is a mistake, a move that loses more is a blunder (exclusive
++/// upper bound).
++const double kMistakeMaxLoss = 20.0;
++
++/// The least the best move has to be ahead of the second best one for the best move to be great.
++const double kGreatMinGap = 15.0;
++
++/// A great move has to leave the player at least this well off: there has to be something to save
++/// or to turn.
++const double kGreatMinWinPercent = 30.0;
++
++/// The least a sacrifice has to be ahead of the best alternative to be brilliant.
++const double kBrilliantMinGap = 5.0;
++
++/// A brilliant move must not leave the player in a position that is already lost.
++const double kBrilliantMinWinPercent = 25.0;
++
++/// A chance only counts as missed if the player was at least this well off before the move.
++const double kMissMinWinPercentBefore = 60.0;
++
++/// How a move is judged.
++enum MoveClassification {
++  /// A move of the opening book.
++  book,
++
++  /// A sacrifice that holds or improves the position and is clearly better than the alternatives.
++  brilliant,
++
++  /// The only move that saves or turns the game.
++  great,
++
++  /// The first choice of the engine.
++  best,
++
++  /// Loses less than [kExcellentMaxLoss] win percent.
++  excellent,
++
++  /// Loses [kExcellentMaxLoss] to [kGoodMaxLoss] win percent.
++  good,
++
++  /// Loses [kGoodMaxLoss] to [kInaccuracyMaxLoss] win percent.
++  inaccuracy,
++
++  /// Loses [kInaccuracyMaxLoss] to [kMistakeMaxLoss] win percent.
++  mistake,
++
++  /// Loses [kMistakeMaxLoss] win percent or more, or throws away a forced mate.
++  blunder,
++
++  /// Fails to take advantage of the opponent's mistake or blunder.
++  miss;
++
++  /// Whether the move cost the player something.
++  bool get isError => this == inaccuracy || this == mistake || this == blunder || this == miss;
++}
++
++/// What the classifier needs to know about a move.
++@immutable
++class MoveReviewInput {
++  const MoveReviewInput({
++    required this.mover,
++    required this.playedMove,
++    required this.linesBefore,
++    this.linesAfter,
++    this.isGameOverAfter = false,
++    this.winnerAfter,
++    this.isBook = false,
++    this.isSacrifice = false,
++    this.isRecapture = false,
++    this.opponentPreviousClassification,
++  });
++
++  /// The side that played the move.
++  final Side mover;
++
++  /// The move played, in the notation of the engine: castling is the king moving two squares (see
++  /// [SanMove.normalizeUci]), so that it can be compared to the moves of the lines.
++  final UCIMove playedMove;
++
++  /// The lines of the engine in the position before the move, best first.
++  ///
++  /// Two lines at least are needed to tell a great or brilliant move from a best one. Scores are
++  /// from white's point of view, as everywhere in [PvData].
++  final IList<PvData> linesBefore;
++
++  /// The lines of the engine in the position after the move, best first.
++  ///
++  /// Only the first one is used. Not needed when the game is over after the move.
++  final IList<PvData>? linesAfter;
++
++  /// Whether the move ended the game: checkmate, stalemate or any other draw.
++  final bool isGameOverAfter;
++
++  /// The winner of the game when [isGameOverAfter], null for a draw.
++  final Side? winnerAfter;
++
++  /// Whether the move is part of the opening book.
++  final bool isBook;
++
++  /// Whether the move gives up material, see `isMaterialSacrifice`.
++  final bool isSacrifice;
++
++  /// Whether the move takes back on the square the opponent has just captured on. An obvious
++  /// recapture is never great.
++  final bool isRecapture;
++
++  /// How the move of the opponent just before was judged, null for the first move.
++  final MoveClassification? opponentPreviousClassification;
++}
++
++/// The verdict on a move, with the numbers it is based on.
++@immutable
++class MoveReview {
++  const MoveReview({
++    required this.classification,
++    required this.winPercentBefore,
++    required this.winPercentAfter,
++  });
++
++  final MoveClassification classification;
++
++  /// The win percent of the player before the move, with the engine's best line.
++  final double winPercentBefore;
++
++  /// The win percent of the player after the move.
++  final double winPercentAfter;
++
++  /// How much win percent the move cost, never negative.
++  double get winPercentLoss => math.max(0.0, winPercentBefore - winPercentAfter);
++}
++
++/// Judges moves by how much win percent they lose, with the help of the other lines of the engine.
++///
++/// The rules apply in this order, the first one that matches decides:
++///
++/// 1. A move of the opening book is [MoveClassification.book].
++/// 2. Throwing away a forced mate, or losing [kMistakeMaxLoss] win percent or more, is a
++///    [MoveClassification.blunder].
++/// 3. Losing [kGoodMaxLoss] win percent or more right after a mistake or a blunder of the opponent,
++///    from a position that was at least [kMissMinWinPercentBefore] win percent, is a
++///    [MoveClassification.miss].
++/// 4. The first choice of the engine is [MoveClassification.brilliant] if it is a sacrifice, great
++///    if it is the only move, and [MoveClassification.best] otherwise. A move that ends the game is
++///    never brilliant or great.
++/// 5. Every other move is judged by what it loses: excellent, good, inaccuracy or mistake.
++///
++/// A move the engine ranks first is never counted as an error, even if the search that follows
++/// it disagrees: the two searches do not go equally deep, and the difference is noise.
++class MoveClassifier {
++  const MoveClassifier();
++
++  /// Judges a move, or returns null when the engine lines it needs are missing.
++  MoveReview? classify(MoveReviewInput input) {
++    final bestLine = input.linesBefore.firstOrNull;
++    if (bestLine == null) return null;
++
++    final mover = input.mover;
++    final winBefore = winPercent(bestLine, mover);
++
++    final lineAfter = input.linesAfter?.firstOrNull;
++    final double winAfter;
++    if (input.isGameOverAfter) {
++      final winner = input.winnerAfter;
++      winAfter = winner == null ? 50.0 : (winner == mover ? 100.0 : 0.0);
++    } else if (lineAfter != null) {
++      winAfter = winPercent(lineAfter, mover);
++    } else {
++      return null;
++    }
++
++    MoveReview review(MoveClassification classification) => MoveReview(
++      classification: classification,
++      winPercentBefore: winBefore,
++      winPercentAfter: winAfter,
++    );
++
++    if (input.isBook) return review(MoveClassification.book);
++
++    final playedIsBest = bestLine.moves.firstOrNull == input.playedMove;
++    final rawLoss = math.max(0.0, winBefore - winAfter);
++    final loss = playedIsBest ? 0.0 : rawLoss;
++
++    final keepsMate = input.isGameOverAfter
++        ? input.winnerAfter == mover
++        : (lineAfter != null && _isMatingFor(lineAfter, mover));
++    final threwAwayMate = !playedIsBest && _isMatingFor(bestLine, mover) && !keepsMate;
++
++    if (threwAwayMate || loss >= kMistakeMaxLoss) return review(MoveClassification.blunder);
++
++    final previous = input.opponentPreviousClassification;
++    final opponentErred =
++        previous == MoveClassification.mistake || previous == MoveClassification.blunder;
++    if (opponentErred && loss >= kGoodMaxLoss && winBefore >= kMissMinWinPercentBefore) {
++      return review(MoveClassification.miss);
++    }
++
++    if (playedIsBest) {
++      final alternative = input.linesBefore.skip(1).firstOrNull;
++      if (alternative != null && !input.isGameOverAfter) {
++        final gap = winBefore - winPercent(alternative, mover);
++        if (input.isSacrifice &&
++            gap >= kBrilliantMinGap &&
++            winAfter >= kBrilliantMinWinPercent &&
++            rawLoss < kExcellentMaxLoss) {
++          return review(MoveClassification.brilliant);
++        }
++        if (!input.isRecapture &&
++            gap >= kGreatMinGap &&
++            winBefore >= kGreatMinWinPercent &&
++            rawLoss < kGoodMaxLoss) {
++          return review(MoveClassification.great);
++        }
++      }
++      return review(MoveClassification.best);
++    }
++
++    if (loss < kExcellentMaxLoss) return review(MoveClassification.excellent);
++    if (loss < kGoodMaxLoss) return review(MoveClassification.good);
++    if (loss < kInaccuracyMaxLoss) return review(MoveClassification.inaccuracy);
++    return review(MoveClassification.mistake);
++  }
++}
++
++/// Whether the line mates the opponent of [side]. Scores are from white's point of view.
++bool _isMatingFor(PvData line, Side side) {
++  final mate = line.mate;
++  if (mate == null || mate == 0) return false;
++  return (mate > 0) == (side == Side.white);
++}
+diff --git a/lib/src/model/analysis/sacrifice_detector.dart b/lib/src/model/analysis/sacrifice_detector.dart
+new file mode 100644
+index 0000000..86c0741
+--- /dev/null
++++ b/lib/src/model/analysis/sacrifice_detector.dart
+@@ -0,0 +1,93 @@
++import 'package:dartchess/dartchess.dart';
++
++/// What a piece is worth when counting material, in pawns.
++const Map<Role, int> _pieceValues = {
++  Role.pawn: 1,
++  Role.knight: 3,
++  Role.bishop: 3,
++  Role.rook: 5,
++  Role.queen: 9,
++  Role.king: 0,
++};
++
++/// How much material a move has to give up, in pawns, to be a sacrifice.
++///
++/// Two pawns is a piece for a pawn, or a rook for a minor piece. A pawn sacrifice is not enough.
++const int kSacrificeMinNetLoss = 2;
++
++/// How many captures on one square are followed before the exchange is considered over.
++const int _kMaxExchangeDepth = 8;
++
++/// Whether [move] gives up material in [before], for nothing that can be counted on the board.
++///
++/// The move is a sacrifice if the opponent can capture on the square the move goes to, and what
++/// they win there, after every recapture, is at least [kSacrificeMinNetLoss] pawns more than the
++/// move won itself. That covers a piece left to be taken, a piece offered for a cheaper one and an
++/// exchange sacrifice, but not a trade of equal pieces.
++///
++/// Only the piece that moved is looked at: a piece that is left hanging elsewhere, or by a
++/// discovered attack, is not found. What the sacrifice is worth is for the engine to say, not for
++/// this: it only tells that material is given up. Only standard chess (and Chess960) is supported,
++/// every variant answers false.
++bool isMaterialSacrifice(Position before, Move move) {
++  if (before.rule != Rule.chess) return false;
++  if (move is! NormalMove || !before.isLegal(move)) return false;
++
++  final after = before.playUnchecked(move);
++  if (after.isGameOver) return false;
++
++  final won = _materialSwing(before, after, before.turn);
++  final lost = _bestExchange(after, move.to, _kMaxExchangeDepth);
++  return won - lost <= -kSacrificeMinNetLoss;
++}
++
++/// The most the side to move of [position] can win by capturing on [target], and by what follows
++/// there, never less than nothing: nobody has to capture.
++///
++/// Only legal moves are tried, so a piece that is pinned, or a king that would be taking into check,
++/// does not take part in the exchange.
++int _bestExchange(Position position, Square target, int depth) {
++  if (depth == 0) return 0;
++
++  final side = position.turn;
++  var best = 0;
++  for (final entry in position.legalMoves.entries) {
++    for (final to in entry.value.squares) {
++      if (to != target) continue;
++
++      final plain = NormalMove(from: entry.key, to: to);
++      final promotion = NormalMove(from: entry.key, to: to, promotion: Role.queen);
++      final Move move;
++      if (position.isLegal(plain)) {
++        move = plain;
++      } else if (position.isLegal(promotion)) {
++        move = promotion;
++      } else {
++        continue;
++      }
++      final next = position.playUnchecked(move);
++
++      // Not a capture, a pawn promoting on an empty square, say.
++      if (_material(next, side.opposite) >= _material(position, side.opposite)) continue;
++
++      final gain = _materialSwing(position, next, side) - _bestExchange(next, target, depth - 1);
++      if (gain > best) best = gain;
++    }
++  }
++  return best;
++}
++
++/// What [side] gained in material by going from [from] to [to], a promotion included.
++int _materialSwing(Position from, Position to, Side side) {
++  final own = _material(to, side) - _material(from, side);
++  final theirs = _material(from, side.opposite) - _material(to, side.opposite);
++  return own + theirs;
++}
++
++int _material(Position position, Side side) {
++  var sum = 0;
++  for (final entry in position.board.materialCount(side).entries) {
++    sum += (_pieceValues[entry.key] ?? 0) * entry.value;
++  }
++  return sum;
++}
+diff --git a/lib/src/model/analysis/win_percent.dart b/lib/src/model/analysis/win_percent.dart
+new file mode 100644
+index 0000000..7500510
+--- /dev/null
++++ b/lib/src/model/analysis/win_percent.dart
+@@ -0,0 +1,14 @@
++import 'package:dartchess/dartchess.dart';
++import 'package:lichess_mobile/src/model/common/eval.dart';
++
++/// The chance, in percent (0 to 100), that [side] wins, given the score of an engine [line].
++///
++/// This is the logistic curve Lichess uses for winning chances (see [PvData.winningChances]),
++/// rescaled from -1..1 to 0..100: 0 cp is 50 %, +1 pawn is about 59 % and +3 pawns about 75 %.
++///
++/// The curve flattens out, so the same loss of centipawns costs less in a position that is already
++/// won or lost. Scores beyond +-10 pawns are clamped, and a mate scores higher the nearer it is
++/// (a mate in 1 is about 99.9 %, a mate in 10 or more about 98.3 %).
++///
++/// A line without a score is 50 %.
++double winPercent(PvData line, Side side) => (line.winningChances(side) + 1) * 50;
+diff --git a/lib/src/view/analysis/analysis_board.dart b/lib/src/view/analysis/analysis_board.dart
+index d88c4b7..2ea1cd9 100644
+--- a/lib/src/view/analysis/analysis_board.dart
++++ b/lib/src/view/analysis/analysis_board.dart
+@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:lichess_mobile/src/constants.dart';
+ import 'package:lichess_mobile/src/model/analysis/common_analysis_prefs.dart';
+ import 'package:lichess_mobile/src/model/analysis/common_analysis_state.dart';
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
+ import 'package:lichess_mobile/src/model/common/chess.dart';
+ import 'package:lichess_mobile/src/model/common/eval.dart';
+ import 'package:lichess_mobile/src/model/engine/engine_utils.dart';
+@@ -15,6 +16,7 @@ import 'package:lichess_mobile/src/model/engine/position_evaluator.dart';
+ import 'package:lichess_mobile/src/model/settings/board_preferences.dart';
+ import 'package:lichess_mobile/src/styles/lichess_colors.dart';
+ import 'package:lichess_mobile/src/view/analysis/game_analysis_board.dart';
++import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
+ import 'package:lichess_mobile/src/view/analysis/retro_screen.dart';
+ import 'package:lichess_mobile/src/view/broadcast/broadcast_game_screen.dart';
+ import 'package:lichess_mobile/src/view/study/study_screen.dart';
+@@ -47,6 +49,11 @@ abstract class AnalysisBoardState<
+   /// Whether the annotations should be shown on the board.
+   bool get showAnnotations;
+ 
++  /// The game review classification of each move, by ply, once a review has been run.
++  ///
++  /// A review mark replaces the NAG annotation of the move on the board.
++  IMap<int, MoveClassification>? get reviewClassifications => null;
++
+   bool get showEndgameGlyphs => false;
+ 
+   /// Override this to hide the best move arrow in certain states, even if enabled in [analysisPrefs].
+@@ -237,7 +244,13 @@ abstract class AnalysisBoardState<
+     final boardPrefs = ref.watch(boardPreferencesProvider);
+ 
+     final currentNode = analysisState.currentNode;
+-    final annotation = showAnnotations ? makeAnnotation(currentNode.nags) : null;
++    final reviewClassification = reviewClassifications?[currentNode.position.ply];
++    final reviewBadge = reviewClassification != null
++        ? reviewBadgeOf(reviewClassification)
++        : null;
++    final annotation = reviewBadge != null
++        ? Annotation(symbol: reviewBadge.symbol, color: reviewBadge.color)
++        : (showAnnotations ? makeAnnotation(currentNode.nags) : null);
+     final sanMove = currentNode.sanMove;
+ 
+     final position = analysisState.currentPosition;
+diff --git a/lib/src/view/analysis/analysis_layout.dart b/lib/src/view/analysis/analysis_layout.dart
+index 74062a4..a399839 100644
+--- a/lib/src/view/analysis/analysis_layout.dart
++++ b/lib/src/view/analysis/analysis_layout.dart
+@@ -36,6 +36,7 @@ enum AnalysisTab(final IconData icon) {
+   explorer(Icons.explore),
+   moves(LichessIcons.flow_cascade),
+   summary(Icons.area_chart),
++  review(Icons.fact_check),
+   moveTimes(Icons.punch_clock),
+   conditionalPremoves(Icons.save);
+ 
+@@ -49,6 +50,8 @@ enum AnalysisTab(final IconData icon) {
+         return l10n.movesPlayed;
+       case AnalysisTab.summary:
+         return l10n.computerAnalysis;
++      case AnalysisTab.review:
++        return 'Game Review';
+       case AnalysisTab.moveTimes:
+         return l10n.moveTimes;
+       case AnalysisTab.conditionalPremoves:
+diff --git a/lib/src/view/analysis/analysis_screen.dart b/lib/src/view/analysis/analysis_screen.dart
+index 34b2182..dae246d 100644
+--- a/lib/src/view/analysis/analysis_screen.dart
++++ b/lib/src/view/analysis/analysis_screen.dart
+@@ -22,6 +22,7 @@ import 'package:lichess_mobile/src/view/analysis/analysis_share_screen.dart';
+ import 'package:lichess_mobile/src/view/analysis/board_size_toggle_button.dart';
+ import 'package:lichess_mobile/src/view/analysis/conditional_premoves.dart';
+ import 'package:lichess_mobile/src/view/analysis/game_analysis_board.dart';
++import 'package:lichess_mobile/src/view/analysis/game_review_tab.dart';
+ import 'package:lichess_mobile/src/view/analysis/retro_screen.dart';
+ import 'package:lichess_mobile/src/view/analysis/server_analysis.dart';
+ import 'package:lichess_mobile/src/view/analysis/tree_view.dart';
+@@ -241,6 +242,7 @@ class _TabbedBodyState() extends State<_TabbedBody> with SingleTickerProviderSta
+       AnalysisTab.explorer,
+       AnalysisTab.moves,
+       if (widget.options case ArchivedGame()) AnalysisTab.summary,
++      if (widget.options case ArchivedGame()) AnalysisTab.review,
+       if (widget.showMoveTimes) AnalysisTab.moveTimes,
+       if (widget.options case ActiveCorrespondenceGame()) AnalysisTab.conditionalPremoves,
+     ];
+@@ -421,6 +423,7 @@ class const _Body({
+                   : null,
+               onRequestServerAnalysis: ref.read(ctrlProvider.notifier).requestServerAnalysis,
+             ),
++          if (options case ArchivedGame()) GameReviewTab(options),
+           if (tabs.contains(AnalysisTab.moveTimes))
+             ListView(
+               children: [
+diff --git a/lib/src/view/analysis/game_analysis_board.dart b/lib/src/view/analysis/game_analysis_board.dart
+index 2fed5b5..2e4548d 100644
+--- a/lib/src/view/analysis/game_analysis_board.dart
++++ b/lib/src/view/analysis/game_analysis_board.dart
+@@ -4,6 +4,8 @@ import 'package:fast_immutable_collections/fast_immutable_collections.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:lichess_mobile/src/model/analysis/analysis_controller.dart';
+ import 'package:lichess_mobile/src/model/analysis/analysis_preferences.dart';
++import 'package:lichess_mobile/src/model/analysis/game_review_provider.dart';
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
+ import 'package:lichess_mobile/src/model/engine/position_evaluator.dart';
+ import 'package:lichess_mobile/src/model/settings/board_preferences.dart';
+ import 'package:lichess_mobile/src/view/analysis/analysis_board.dart';
+@@ -21,6 +23,10 @@ class const GameAnalysisBoard({
+ class _GameAnalysisBoardState()
+     extends AnalysisBoardState<GameAnalysisBoard, AnalysisState, AnalysisPrefs> {
+   @override
++  IMap<int, MoveClassification>? get reviewClassifications =>
++      ref.watch(gameReviewProvider(widget.options).select((review) => review.classificationByPly));
++
++  @override
+   AnalysisState? readCurrentState() => ref.read(analysisControllerProvider(widget.options)).value;
+ 
+   @override
+diff --git a/lib/src/view/analysis/game_review_tab.dart b/lib/src/view/analysis/game_review_tab.dart
+new file mode 100644
+index 0000000..687feba
+--- /dev/null
++++ b/lib/src/view/analysis/game_review_tab.dart
+@@ -0,0 +1,45 @@
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:lichess_mobile/src/model/analysis/analysis_controller.dart';
++import 'package:lichess_mobile/src/model/analysis/game_review_provider.dart';
++import 'package:lichess_mobile/src/widgets/game_review_summary.dart';
++import 'package:material_ui/material_ui.dart';
++
++/// The analysis tab that runs the game review and shows its summary.
++class GameReviewTab extends ConsumerWidget {
++  const GameReviewTab(this.options, {super.key});
++
++  final AnalysisOptions options;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final review = ref.watch(gameReviewProvider(options));
++    final notifier = ref.read(gameReviewProvider(options).notifier);
++
++    return ListView(
++      padding: const EdgeInsets.all(16.0),
++      children: [
++        if (review.isRunning) ...[
++          Text('Analysing position ${review.done} of ${review.total}'),
++          const SizedBox(height: 8),
++          LinearProgressIndicator(value: review.total == 0 ? null : review.done / review.total),
++          const SizedBox(height: 8),
++          Align(
++            alignment: Alignment.centerRight,
++            child: OutlinedButton(onPressed: notifier.cancel, child: const Text('Cancel')),
++          ),
++        ] else
++          Align(
++            alignment: Alignment.centerLeft,
++            child: FilledButton(
++              onPressed: () => notifier.start(),
++              child: Text(review.hasResult ? 'Analyse again' : 'Start game review'),
++            ),
++          ),
++        if (review.hasResult) ...[
++          const SizedBox(height: 16),
++          GameReviewSummaryView(summary: review.summary),
++        ],
++      ],
++    );
++  }
++}
+diff --git a/lib/src/view/analysis/tree_view.dart b/lib/src/view/analysis/tree_view.dart
+index 9cccfd1..2b9edcd 100644
+--- a/lib/src/view/analysis/tree_view.dart
++++ b/lib/src/view/analysis/tree_view.dart
+@@ -1,6 +1,7 @@
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:lichess_mobile/src/model/analysis/analysis_controller.dart';
+ import 'package:lichess_mobile/src/model/analysis/analysis_preferences.dart';
++import 'package:lichess_mobile/src/model/analysis/game_review_provider.dart';
+ import 'package:lichess_mobile/src/view/game/game_result_dialog.dart';
+ import 'package:lichess_mobile/src/widgets/pgn.dart';
+ import 'package:lichess_mobile/src/widgets/variations_bar.dart';
+@@ -39,6 +40,9 @@ class const AnalysisTreeView(final AnalysisOptions options) extends ConsumerWidg
+               shouldShowAnnotations: enableServerAnalysis && prefs.showAnnotations,
+               premovePaths: analysisState.forecast?.lines,
+               displayMode: prefs.inlineNotation ? .inlineNotation : .twoColumn,
++              reviewClassifications: ref.watch(
++                gameReviewProvider(options).select((review) => review.classificationByPly),
++              ),
+             ),
+             if (analysisState.archivedGame != null)
+               Padding(
+diff --git a/lib/src/widgets/game_review_badge.dart b/lib/src/widgets/game_review_badge.dart
+new file mode 100644
+index 0000000..2c3d76a
+--- /dev/null
++++ b/lib/src/widgets/game_review_badge.dart
+@@ -0,0 +1,34 @@
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
++import 'package:lichess_mobile/src/styles/lichess_colors.dart';
++import 'package:material_ui/material_ui.dart';
++
++/// The symbol and color a move is marked with in a game review.
++typedef ReviewBadge = ({String symbol, Color color});
++
++/// The badge of a classification, or null for the classifications that are not marked (excellent
++/// and good moves are the normal case and would clutter the board).
++ReviewBadge? reviewBadgeOf(MoveClassification classification) => switch (classification) {
++  .book => (symbol: 'B', color: Colors.brown),
++  .brilliant => (symbol: '!!', color: Colors.teal),
++  .great => (symbol: '!', color: Colors.blue),
++  .best => (symbol: '★', color: Colors.green),
++  .excellent || .good => null,
++  .inaccuracy => (symbol: '?!', color: LichessColors.inaccuracy),
++  .mistake => (symbol: '?', color: LichessColors.mistake),
++  .blunder => (symbol: '??', color: LichessColors.blunder),
++  .miss => (symbol: '×', color: Colors.purple),
++};
++
++/// The name of a classification, as shown in the review summary.
++String reviewLabelOf(MoveClassification classification) => switch (classification) {
++  .book => 'Book',
++  .brilliant => 'Brilliant',
++  .great => 'Great',
++  .best => 'Best',
++  .excellent => 'Excellent',
++  .good => 'Good',
++  .inaccuracy => 'Inaccuracy',
++  .mistake => 'Mistake',
++  .blunder => 'Blunder',
++  .miss => 'Missed win',
++};
+diff --git a/lib/src/widgets/game_review_summary.dart b/lib/src/widgets/game_review_summary.dart
+new file mode 100644
+index 0000000..91d056f
+--- /dev/null
++++ b/lib/src/widgets/game_review_summary.dart
+@@ -0,0 +1,127 @@
++import 'package:lichess_mobile/src/model/analysis/game_review.dart';
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
++import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
++import 'package:material_ui/material_ui.dart';
++
++/// Counts of each classification for both sides, with the accuracy of each side.
++class GameReviewSummaryView extends StatelessWidget {
++  const GameReviewSummaryView({required this.summary, super.key});
++
++  final GameReviewSummary summary;
++
++  /// In the order they are listed in the summary.
++  static const _rows = [
++    MoveClassification.brilliant,
++    MoveClassification.great,
++    MoveClassification.best,
++    MoveClassification.excellent,
++    MoveClassification.good,
++    MoveClassification.inaccuracy,
++    MoveClassification.mistake,
++    MoveClassification.blunder,
++    MoveClassification.miss,
++    MoveClassification.book,
++  ];
++
++  @override
++  Widget build(BuildContext context) {
++    final style = Theme.of(context).textTheme.bodyLarge;
++    final white = summary.white;
++    final black = summary.black;
++
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        Row(
++          children: [
++            Expanded(child: Text('White', style: style, textAlign: TextAlign.center)),
++            const SizedBox(width: 80),
++            Expanded(child: Text('Black', style: style, textAlign: TextAlign.center)),
++          ],
++        ),
++        const Divider(),
++        _AccuracyRow(white: white.accuracy, black: black.accuracy),
++        for (final classification in _rows)
++          _CountRow(
++            classification: classification,
++            white: white.countOf(classification),
++            black: black.countOf(classification),
++          ),
++      ],
++    );
++  }
++}
++
++class _AccuracyRow extends StatelessWidget {
++  const _AccuracyRow({required this.white, required this.black});
++
++  final double? white;
++  final double? black;
++
++  @override
++  Widget build(BuildContext context) {
++    final style = Theme.of(context).textTheme.titleMedium;
++    return Row(
++      children: [
++        Expanded(
++          child: Text(
++            white == null ? '–' : '${white!.round()}%',
++            style: style,
++            textAlign: TextAlign.center,
++          ),
++        ),
++        SizedBox(
++          width: 80,
++          child: Text('Accuracy', textAlign: TextAlign.center, style: style),
++        ),
++        Expanded(
++          child: Text(
++            black == null ? '–' : '${black!.round()}%',
++            style: style,
++            textAlign: TextAlign.center,
++          ),
++        ),
++      ],
++    );
++  }
++}
++
++class _CountRow extends StatelessWidget {
++  const _CountRow({required this.classification, required this.white, required this.black});
++
++  final MoveClassification classification;
++  final int white;
++  final int black;
++
++  @override
++  Widget build(BuildContext context) {
++    final badge = reviewBadgeOf(classification);
++    return Padding(
++      padding: const EdgeInsets.symmetric(vertical: 4.0),
++      child: Row(
++        children: [
++          Expanded(child: Text('$white', textAlign: TextAlign.center)),
++          SizedBox(
++            width: 80,
++            child: Row(
++              mainAxisAlignment: MainAxisAlignment.center,
++              children: [
++                if (badge != null)
++                  Text(badge.symbol, style: TextStyle(color: badge.color, fontWeight: .bold)),
++                const SizedBox(width: 4),
++                Flexible(
++                  child: Text(
++                    reviewLabelOf(classification),
++                    overflow: TextOverflow.ellipsis,
++                    style: const TextStyle(fontSize: 12),
++                  ),
++                ),
++              ],
++            ),
++          ),
++          Expanded(child: Text('$black', textAlign: TextAlign.center)),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/lib/src/widgets/pgn.dart b/lib/src/widgets/pgn.dart
+index 2a0a303..eadd302 100644
+--- a/lib/src/widgets/pgn.dart
++++ b/lib/src/widgets/pgn.dart
+@@ -6,6 +6,7 @@ import 'package:fast_immutable_collections/fast_immutable_collections.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:lichess_mobile/src/model/account/account_preferences.dart';
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
+ import 'package:lichess_mobile/src/model/common/node.dart';
+ import 'package:lichess_mobile/src/model/common/uci.dart';
+ import 'package:lichess_mobile/src/styles/lichess_colors.dart';
+@@ -15,6 +16,7 @@ import 'package:lichess_mobile/src/utils/l10n_context.dart';
+ import 'package:lichess_mobile/src/utils/rate_limit.dart';
+ import 'package:lichess_mobile/src/widgets/adaptive_bottom_sheet.dart';
+ import 'package:lichess_mobile/src/widgets/feedback.dart';
++import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
+ import 'package:lichess_mobile/src/widgets/list.dart';
+ import 'package:material_ui/material_ui.dart';
+ 
+@@ -154,6 +156,11 @@ class const DebouncedPgnTreeView({
+   ///
+   /// Either [PgnTreeDisplayMode.twoColumn] or [PgnTreeDisplayMode.inlineNotation].
+   final PgnTreeDisplayMode displayMode = PgnTreeDisplayMode.twoColumn,
++
++  /// The game review classification of each move, by ply of the position after it.
++  ///
++  /// Shown in place of the NAG annotation of the move, when there is one.
++  final IMap<int, MoveClassification>? reviewClassifications,
+ }) extends ConsumerStatefulWidget {
+   @override
+   ConsumerState<DebouncedPgnTreeView> createState() => _DebouncedPgnTreeViewState();
+@@ -255,6 +262,7 @@ class _DebouncedPgnTreeViewState() extends ConsumerState<DebouncedPgnTreeView> {
+         showTopDivider: widget.showTopDivider,
+         displayMode: widget.displayMode,
+         notifier: widget.notifier,
++        reviewClassifications: widget.reviewClassifications,
+       ),
+     );
+   }
+@@ -295,6 +303,9 @@ typedef _PgnTreeViewParams = ({
+ 
+   /// Callbacks for when the user interacts with the tree view, e.g. selecting a different move.
+   PgnTreeNotifier? notifier,
++
++  /// The game review classification of each move, by ply. See [DebouncedPgnTreeView].
++  IMap<int, MoveClassification>? reviewClassifications,
+ });
+ 
+ /// Filter node children when computer analysis is disabled
+@@ -466,7 +477,8 @@ class _PgnTreeViewState() extends State<_PgnTreeView> {
+           oldWidget.params.shouldShowComputerAnalysis != widget.params.shouldShowComputerAnalysis ||
+           oldWidget.params.shouldShowComments != widget.params.shouldShowComments ||
+           oldWidget.params.shouldShowAnnotations != widget.params.shouldShowAnnotations ||
+-          oldWidget.params.displayMode != widget.params.displayMode,
++          oldWidget.params.displayMode != widget.params.displayMode ||
++          oldWidget.params.reviewClassifications != widget.params.reviewClassifications,
+     );
+   }
+ 
+@@ -1175,11 +1187,12 @@ class const InlineMove({
+     final san = branch.sanMove.san.startsWith('P')
+         ? branch.sanMove.san.substring(1)
+         : branch.sanMove.san;
+-    final moveWithNag =
+-        san +
+-        (branch.nags != null && params.shouldShowAnnotations
+-            ? moveAnnotationChar(branch.nags!)
+-            : '');
++    final review = params.reviewClassifications?[branch.position.ply];
++    final reviewSymbol = review == null ? null : reviewBadgeOf(review)?.symbol;
++    final nagSymbol = branch.nags != null && params.shouldShowAnnotations
++        ? moveAnnotationChar(branch.nags!)
++        : '';
++    final moveWithNag = san + (reviewSymbol ?? nagSymbol);
+ 
+     final nag = params.shouldShowAnnotations ? branch.nags?.firstOrNull : null;
+     final ply = branch.position.ply;
+diff --git a/test/model/analysis/game_review_test.dart b/test/model/analysis/game_review_test.dart
+new file mode 100644
+index 0000000..891d4c6
+--- /dev/null
++++ b/test/model/analysis/game_review_test.dart
+@@ -0,0 +1,149 @@
++import 'package:dartchess/dartchess.dart';
++import 'package:fast_immutable_collections/fast_immutable_collections.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:lichess_mobile/src/model/analysis/game_review.dart';
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
++import 'package:lichess_mobile/src/model/common/eval.dart';
++import 'package:lichess_mobile/src/model/common/uci.dart';
++
++PvData _cp(String uci, int cp) => PvData(moves: IList([uci]), cp: cp);
++
++ReviewedMove _reviewed({
++  required Side mover,
++  required MoveClassification classification,
++  double loss = 0,
++  bool isBook = false,
++}) {
++  return ReviewedMove(
++    ply: 1,
++    mover: mover,
++    san: 'e4',
++    review: MoveReview(
++      classification: classification,
++      winPercentBefore: 50,
++      winPercentAfter: 50 - loss,
++    ),
++    isBook: isBook,
++  );
++}
++
++void main() {
++  group('moveAccuracy', () {
++    test('a move that loses nothing is 100 %', () {
++      expect(moveAccuracy(0), closeTo(100.0, 0.01));
++    });
++
++    test('losing 10 win percent is about 64 %', () {
++      expect(moveAccuracy(10), closeTo(63.6, 0.1));
++    });
++
++    test('is never below 0 %', () {
++      expect(moveAccuracy(1000), 0.0);
++    });
++  });
++
++  group('summarizeGameReview', () {
++    test('counts each side and leaves book moves out of the accuracy', () {
++      final moves = [
++        _reviewed(mover: Side.white, classification: MoveClassification.best),
++        _reviewed(mover: Side.white, classification: MoveClassification.blunder, loss: 40),
++        _reviewed(
++          mover: Side.white,
++          classification: MoveClassification.book,
++          isBook: true,
++        ),
++        _reviewed(mover: Side.black, classification: MoveClassification.inaccuracy, loss: 7),
++      ].toIList();
++
++      final summary = summarizeGameReview(moves);
++
++      expect(summary.white.countOf(MoveClassification.best), 1);
++      expect(summary.white.countOf(MoveClassification.blunder), 1);
++      expect(summary.white.countOf(MoveClassification.book), 1);
++      expect(summary.black.countOf(MoveClassification.inaccuracy), 1);
++      expect(summary.black.countOf(MoveClassification.best), 0);
++
++      // (100 for the best move + about 14.9 for the blunder) / 2, the book move is not counted.
++      expect(summary.white.accuracy, closeTo(57.45, 0.1));
++      expect(summary.black.accuracy, closeTo(moveAccuracy(7), 0.01));
++    });
++
++    test('has no accuracy for a side without moves', () {
++      final summary = summarizeGameReview(const IListConst([]));
++      expect(summary.white.accuracy, isNull);
++      expect(summary.black.accuracy, isNull);
++    });
++  });
++
++  group('reviewMainline', () {
++    test('judges the one move of a game from the lines before and after it', () async {
++      final root = Chess.initial;
++      final move = Move.parse('e2e4')!;
++      final mainline = MainlineMove(
++        before: root,
++        after: root.playUnchecked(move),
++        move: move,
++        path: UciPath.fromUciMoves(['e2e4']),
++        isBook: false,
++      );
++
++      final reviewed = await reviewMainline(
++        root: root,
++        moves: IList([mainline]),
++        analyse: (position, path) async {
++          if (position.ply == 0) {
++            return IList([_cp('e2e4', 0), _cp('d2d4', 0)]);
++          }
++          return IList([_cp('e7e5', 0)]);
++        },
++      );
++
++      expect(reviewed.length, 1);
++      expect(reviewed.first.san, 'e4');
++      expect(reviewed.first.ply, 1);
++      expect(reviewed.first.mover, Side.white);
++      expect(reviewed.first.classification, MoveClassification.best);
++    });
++
++    test('leaves a move out when the engine has no lines for the position before it', () async {
++      final root = Chess.initial;
++      final move = Move.parse('e2e4')!;
++      final mainline = MainlineMove(
++        before: root,
++        after: root.playUnchecked(move),
++        move: move,
++        path: UciPath.fromUciMoves(['e2e4']),
++        isBook: false,
++      );
++
++      final reviewed = await reviewMainline(
++        root: root,
++        moves: IList([mainline]),
++        analyse: (position, path) async => null,
++      );
++
++      expect(reviewed, isEmpty);
++    });
++
++    test('returns nothing when cancelled', () async {
++      final root = Chess.initial;
++      final move = Move.parse('e2e4')!;
++      final mainline = MainlineMove(
++        before: root,
++        after: root.playUnchecked(move),
++        move: move,
++        path: UciPath.fromUciMoves(['e2e4']),
++        isBook: false,
++      );
++
++      final reviewed = await reviewMainline(
++        root: root,
++        moves: IList([mainline]),
++        analyse: (position, path) async => IList([_cp('e7e5', 0)]),
++        isCancelled: () => true,
++      );
++
++      expect(reviewed, isEmpty);
++    });
++  });
++}
+diff --git a/test/model/analysis/move_classifier_test.dart b/test/model/analysis/move_classifier_test.dart
+new file mode 100644
+index 0000000..9f063c4
+--- /dev/null
++++ b/test/model/analysis/move_classifier_test.dart
+@@ -0,0 +1,238 @@
++import 'package:dartchess/dartchess.dart';
++import 'package:fast_immutable_collections/fast_immutable_collections.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
++import 'package:lichess_mobile/src/model/common/eval.dart';
++
++PvData _cp(String uci, int cp) => PvData(moves: IList([uci]), cp: cp);
++
++PvData _mate(String uci, int mate) => PvData(moves: IList([uci]), mate: mate);
++
++/// Classifies a move, with the engine lines given as [before] (best first) and [after].
++MoveClassification? _classify({
++  required String played,
++  required List<PvData> before,
++  PvData? after,
++  Side mover = Side.white,
++  bool isBook = false,
++  bool isSacrifice = false,
++  bool isRecapture = false,
++  bool isGameOverAfter = false,
++  Side? winnerAfter,
++  MoveClassification? previous,
++}) {
++  return const MoveClassifier()
++      .classify(
++        MoveReviewInput(
++          mover: mover,
++          playedMove: played,
++          linesBefore: before.toIList(),
++          linesAfter: after == null ? null : IList([after]),
++          isGameOverAfter: isGameOverAfter,
++          winnerAfter: winnerAfter,
++          isBook: isBook,
++          isSacrifice: isSacrifice,
++          isRecapture: isRecapture,
++          opponentPreviousClassification: previous,
++        ),
++      )
++      ?.classification;
++}
++
++void main() {
++  // Reference values (white's point of view, win percent):
++  //   cp +150 = 63.5, cp +100 = 59.1, cp +50 = 54.6, cp +40 = 53.7, cp +30 = 52.8,
++  //   cp +20 = 51.8, cp 0 = 50, cp -50 = 45.4, cp -150 = 36.5, cp -300 = 24.9,
++  //   cp -400 = 18.7, cp -500 = 13.7, mate in 1 = 99.9.
++
++  group('MoveClassifier', () {
++    final bestLine = _cp('e2e4', 50);
++    final secondLine = _cp('d2d4', 30);
++
++    test('the engine\'s first choice is best', () {
++      expect(
++        _classify(played: 'e2e4', before: [bestLine, secondLine], after: _cp('e2e4', 50)),
++        MoveClassification.best,
++      );
++    });
++
++    test('losing 2 to 5 win percent is good', () {
++      expect(
++        _classify(played: 'd2d4', before: [bestLine, secondLine], after: _cp('d2d4', 20)),
++        MoveClassification.good,
++      );
++    });
++
++    test('losing under 2 win percent is excellent', () {
++      expect(
++        _classify(played: 'd2d4', before: [bestLine, secondLine], after: _cp('d2d4', 40)),
++        MoveClassification.excellent,
++      );
++    });
++
++    test('losing 5 to 10 win percent is an inaccuracy', () {
++      expect(
++        _classify(played: 'd2d4', before: [bestLine, secondLine], after: _cp('d2d4', -50)),
++        MoveClassification.inaccuracy,
++      );
++    });
++
++    test('losing 10 to 20 win percent is a mistake', () {
++      expect(
++        _classify(played: 'd2d4', before: [bestLine, secondLine], after: _cp('d2d4', -150)),
++        MoveClassification.mistake,
++      );
++    });
++
++    test('losing 20 win percent or more is a blunder', () {
++      expect(
++        _classify(played: 'h2h4', before: [bestLine, secondLine], after: _cp('h2h4', -500)),
++        MoveClassification.blunder,
++      );
++    });
++
++    test('throwing away a forced mate is a blunder', () {
++      expect(
++        _classify(
++          played: 'd2d4',
++          before: [_mate('e2e4', 3), _cp('d2d4', 0)],
++          after: _cp('d2d4', 0),
++        ),
++        MoveClassification.blunder,
++      );
++    });
++
++    test('a move that keeps a forced mate is not a blunder', () {
++      expect(
++        _classify(
++          played: 'd2d4',
++          before: [_mate('e2e4', 3), _mate('d2d4', 5)],
++          after: _mate('d2d4', 4),
++        ),
++        MoveClassification.excellent,
++      );
++    });
++
++    test('the only move that keeps the game is great', () {
++      expect(
++        _classify(
++          played: 'e2e4',
++          before: [_cp('e2e4', 0), _cp('a2a3', -400)],
++          after: _cp('e2e4', 0),
++        ),
++        MoveClassification.great,
++      );
++    });
++
++    test('an obvious recapture is never great', () {
++      expect(
++        _classify(
++          played: 'e2e4',
++          before: [_cp('e2e4', 0), _cp('a2a3', -400)],
++          after: _cp('e2e4', 0),
++          isRecapture: true,
++        ),
++        MoveClassification.best,
++      );
++    });
++
++    test('a sacrifice that holds and is clearly better than the alternative is brilliant', () {
++      expect(
++        _classify(
++          played: 'e2e4',
++          before: [_cp('e2e4', 0), _cp('a2a3', -300)],
++          after: _cp('e2e4', 0),
++          isSacrifice: true,
++        ),
++        MoveClassification.brilliant,
++      );
++    });
++
++    test('a sacrifice that is no better than the alternative is only best', () {
++      expect(
++        _classify(
++          played: 'e2e4',
++          before: [_cp('e2e4', 0), _cp('a2a3', 0)],
++          after: _cp('e2e4', 0),
++          isSacrifice: true,
++        ),
++        MoveClassification.best,
++      );
++    });
++
++    test('a book move is book, whatever its score', () {
++      expect(
++        _classify(
++          played: 'h2h4',
++          before: [bestLine, secondLine],
++          after: _cp('h2h4', -500),
++          isBook: true,
++        ),
++        MoveClassification.book,
++      );
++    });
++
++    test('a loss of 5 win percent or more right after a blunder of the opponent is a miss', () {
++      expect(
++        _classify(
++          played: 'h2h4',
++          before: [_cp('e2e4', 150), _cp('d2d4', 100)],
++          after: _cp('h2h4', 50),
++          previous: MoveClassification.blunder,
++        ),
++        MoveClassification.miss,
++      );
++    });
++
++    test('no miss from a position that is not yet winning enough', () {
++      expect(
++        _classify(
++          played: 'd2d4',
++          before: [bestLine, secondLine],
++          after: _cp('d2d4', -50),
++          previous: MoveClassification.blunder,
++        ),
++        MoveClassification.inaccuracy,
++      );
++    });
++
++    test('a checkmate played is best', () {
++      expect(
++        _classify(
++          played: 'e2e4',
++          before: [_mate('e2e4', 1), _cp('d2d4', 0)],
++          isGameOverAfter: true,
++          winnerAfter: Side.white,
++        ),
++        MoveClassification.best,
++      );
++    });
++
++    test('for black the same losses are classified the same way', () {
++      expect(
++        _classify(
++          played: 'a7a6',
++          mover: Side.black,
++          before: [_cp('e7e5', -50), _cp('d7d5', -30)],
++          after: _cp('a7a6', 0),
++        ),
++        MoveClassification.good,
++      );
++    });
++
++    test('no lines before the move means no verdict', () {
++      expect(_classify(played: 'e2e4', before: const [], after: _cp('e2e4', 0)), isNull);
++    });
++  });
++
++  group('MoveClassification', () {
++    test('errors are inaccuracy, mistake, blunder and miss', () {
++      expect(MoveClassification.inaccuracy.isError, isTrue);
++      expect(MoveClassification.mistake.isError, isTrue);
++      expect(MoveClassification.blunder.isError, isTrue);
++      expect(MoveClassification.miss.isError, isTrue);
++      expect(MoveClassification.best.isError, isFalse);
++      expect(MoveClassification.brilliant.isError, isFalse);
++    });
++  });
++}
+diff --git a/test/model/analysis/sacrifice_detector_test.dart b/test/model/analysis/sacrifice_detector_test.dart
+new file mode 100644
+index 0000000..cacda02
+--- /dev/null
++++ b/test/model/analysis/sacrifice_detector_test.dart
+@@ -0,0 +1,31 @@
++import 'package:dartchess/dartchess.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:lichess_mobile/src/model/analysis/sacrifice_detector.dart';
++
++Position _position(String fen) => Chess.fromSetup(Setup.parseFen(fen));
++
++void main() {
++  group('isMaterialSacrifice', () {
++    test('a queen put where a pawn takes it is a sacrifice', () {
++      // Black pawn on c7 attacks d6, where the white queen goes.
++      final position = _position('4k3/2p5/8/8/8/8/8/3QK3 w - - 0 1');
++      expect(isMaterialSacrifice(position, Move.parse('d1d6')!), isTrue);
++    });
++
++    test('a quiet move to a safe square is not a sacrifice', () {
++      final position = _position('4k3/2p5/8/8/8/8/8/3QK3 w - - 0 1');
++      expect(isMaterialSacrifice(position, Move.parse('d1d2')!), isFalse);
++    });
++
++    test('a trade of equal pieces is not a sacrifice', () {
++      // Qxd5 and cxd5 are a queen for a queen.
++      final position = _position('4k3/8/2p5/3q4/8/8/8/3QK3 w - - 0 1');
++      expect(isMaterialSacrifice(position, Move.parse('d1d5')!), isFalse);
++    });
++
++    test('winning a free queen is not a sacrifice', () {
++      final position = _position('4k3/8/8/3q4/8/8/8/3QK3 w - - 0 1');
++      expect(isMaterialSacrifice(position, Move.parse('d1d5')!), isFalse);
++    });
++  });
++}
+diff --git a/test/model/analysis/win_percent_test.dart b/test/model/analysis/win_percent_test.dart
+new file mode 100644
+index 0000000..bbcfd70
+--- /dev/null
++++ b/test/model/analysis/win_percent_test.dart
+@@ -0,0 +1,59 @@
++import 'package:dartchess/dartchess.dart';
++import 'package:fast_immutable_collections/fast_immutable_collections.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:lichess_mobile/src/model/analysis/win_percent.dart';
++import 'package:lichess_mobile/src/model/common/eval.dart';
++
++PvData _cp(int cp) => PvData(moves: const IListConst([]), cp: cp);
++
++PvData _mate(int mate) => PvData(moves: const IListConst([]), mate: mate);
++
++void main() {
++  group('winPercent', () {
++    test('is 50 % at equal material', () {
++      expect(winPercent(_cp(0), Side.white), closeTo(50.0, 0.01));
++    });
++
++    test('one pawn up is about 59 %', () {
++      expect(winPercent(_cp(100), Side.white), closeTo(59.1, 0.1));
++    });
++
++    test('three pawns up is about 75 %', () {
++      expect(winPercent(_cp(300), Side.white), closeTo(75.1, 0.1));
++    });
++
++    test('is the mirror image for the other side', () {
++      expect(winPercent(_cp(100), Side.black), closeTo(40.9, 0.1));
++      expect(
++        winPercent(_cp(100), Side.white) + winPercent(_cp(100), Side.black),
++        closeTo(100.0, 0.01),
++      );
++    });
++
++    test('a mate for the side is nearly 100 %', () {
++      expect(winPercent(_mate(1), Side.white), closeTo(99.9, 0.1));
++    });
++
++    test('a mate against the side is nearly 0 %', () {
++      expect(winPercent(_mate(-1), Side.white), closeTo(0.1, 0.1));
++    });
++
++    test('a mate further away is worth less than a nearer one', () {
++      expect(winPercent(_mate(10), Side.white), lessThan(winPercent(_mate(1), Side.white)));
++    });
++
++    test('scores beyond ten pawns are clamped', () {
++      expect(
++        winPercent(_cp(5000), Side.white),
++        closeTo(winPercent(_cp(1000), Side.white), 1e-9),
++      );
++    });
++
++    test('a line without a score is 50 %', () {
++      expect(
++        winPercent(const PvData(moves: IListConst([])), Side.white),
++        closeTo(50.0, 0.01),
++      );
++    });
++  });
++}
