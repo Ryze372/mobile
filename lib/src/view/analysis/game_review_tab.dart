@@ -5,11 +5,7 @@ import 'package:lichess_mobile/src/widgets/game_review_summary.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// The analysis tab that runs the game review and shows its summary.
-class GameReviewTab extends ConsumerWidget {
-  const GameReviewTab(this.options, {super.key});
-
-  final AnalysisOptions options;
-
+class const GameReviewTab(final AnalysisOptions options, {super.key}) extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final review = ref.watch(gameReviewProvider(options));

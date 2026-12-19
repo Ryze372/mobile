@@ -16,12 +16,12 @@ import 'package:lichess_mobile/src/model/engine/position_evaluator.dart';
 import 'package:lichess_mobile/src/model/settings/board_preferences.dart';
 import 'package:lichess_mobile/src/styles/lichess_colors.dart';
 import 'package:lichess_mobile/src/view/analysis/game_analysis_board.dart';
-import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
 import 'package:lichess_mobile/src/view/analysis/retro_screen.dart';
 import 'package:lichess_mobile/src/view/broadcast/broadcast_game_screen.dart';
 import 'package:lichess_mobile/src/view/study/study_screen.dart';
 import 'package:lichess_mobile/src/widgets/board.dart';
 import 'package:lichess_mobile/src/widgets/board_glyph.dart';
+import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
 import 'package:lichess_mobile/src/widgets/pgn.dart';
 import 'package:material_ui/material_ui.dart';
 

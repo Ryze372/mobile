@@ -15,56 +15,39 @@ typedef ReviewLinesAnalyser = Future<IList<PvData>?> Function(Position position,
 
 /// A move of the mainline, with the positions before and after it.
 @immutable
-class MainlineMove {
-  const MainlineMove({
-    required this.before,
-    required this.after,
-    required this.move,
-    required this.path,
-    required this.isBook,
-  });
-
+class const MainlineMove({
   /// The position the move is played from.
-  final Position before;
+  required final Position before,
 
   /// The position the move leads to.
-  final Position after;
+  required final Position after,
 
   /// The move played.
-  final Move move;
+  required final Move move,
 
   /// The path to [after].
-  final UciPath path;
+  required final UciPath path,
 
   /// Whether the move is known to the opening book, see [MoveReviewInput.isBook].
-  final bool isBook;
-}
+  required final bool isBook,
+}) {}
 
 /// A judged move of the mainline.
 @immutable
-class ReviewedMove {
-  const ReviewedMove({
-    required this.ply,
-    required this.mover,
-    required this.san,
-    required this.review,
-    required this.isBook,
-  });
-
+class const ReviewedMove({
   /// The ply of the position after the move, which is also the ply of the tree node.
-  final int ply;
+  required final int ply,
 
   /// The side that played the move.
-  final Side mover;
+  required final Side mover,
 
   /// The move in SAN notation.
-  final String san;
-
-  final MoveReview review;
+  required final String san,
+  required final MoveReview review,
 
   /// Whether the move was a book move, which is left out of the accuracy.
-  final bool isBook;
-
+  required final bool isBook,
+}) {
   MoveClassification get classification => review.classification;
 }
 
@@ -98,7 +81,7 @@ Future<IList<ReviewedMove>> reviewMainline({
     onProgress?.call(k + 1, total);
   }
 
-  final classifier = const MoveClassifier();
+  const classifier = MoveClassifier();
   final reviewed = <ReviewedMove>[];
   MoveClassification? previous;
 
@@ -163,16 +146,14 @@ double moveAccuracy(double winPercentLoss) {
 
 /// What one side did in a game review.
 @immutable
-class ReviewSideSummary {
-  const ReviewSideSummary({required this.counts, required this.accuracy});
-
+class const ReviewSideSummary({
   /// How many moves got each classification, book moves included.
-  final IMap<MoveClassification, int> counts;
+  required final IMap<MoveClassification, int> counts,
 
   /// The average of [moveAccuracy] over the moves that are not book moves, null when there are
   /// none.
-  final double? accuracy;
-
+  required final double? accuracy,
+}) {
   int countOf(MoveClassification classification) => counts[classification] ?? 0;
 }
 

@@ -27,29 +27,18 @@ const Duration kReviewSearchTime = Duration(milliseconds: 1500);
 const int kReviewMultiPv = 2;
 
 @immutable
-class GameReviewState {
-  const GameReviewState({
-    required this.isRunning,
-    required this.done,
-    required this.total,
-    required this.moves,
-  });
-
-  const GameReviewState.idle()
-    : isRunning = false,
-      done = 0,
-      total = 0,
-      moves = const IListConst([]);
-
+class const GameReviewState({
   /// Whether a review is being computed.
-  final bool isRunning;
+  required final bool isRunning,
 
   /// How many positions are done, out of [total].
-  final int done;
-  final int total;
+  required final int done,
+  required final int total,
 
   /// The judged moves of the mainline, empty until the review is finished.
-  final IList<ReviewedMove> moves;
+  required final IList<ReviewedMove> moves,
+}) {
+  const new idle() : this(isRunning: false, done: 0, total: 0, moves: const IListConst([]));
 
   /// Whether a finished review is available.
   bool get hasResult => !isRunning && total > 0;

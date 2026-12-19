@@ -77,7 +77,7 @@ void main() {
 
   group('reviewMainline', () {
     test('judges the one move of a game from the lines before and after it', () async {
-      final root = Chess.initial;
+      const root = Chess.initial;
       final move = Move.parse('e2e4')!;
       final mainline = MainlineMove(
         before: root,
@@ -106,7 +106,7 @@ void main() {
     });
 
     test('leaves a move out when the engine has no lines for the position before it', () async {
-      final root = Chess.initial;
+      const root = Chess.initial;
       final move = Move.parse('e2e4')!;
       final mainline = MainlineMove(
         before: root,
@@ -126,7 +126,7 @@ void main() {
     });
 
     test('returns nothing when cancelled', () async {
-      final root = Chess.initial;
+      const root = Chess.initial;
       final move = Move.parse('e2e4')!;
       final mainline = MainlineMove(
         before: root,

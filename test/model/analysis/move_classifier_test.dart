@@ -49,7 +49,7 @@ void main() {
     final bestLine = _cp('e2e4', 50);
     final secondLine = _cp('d2d4', 30);
 
-    test('the engine\'s first choice is best', () {
+    test("the engine's first choice is best", () {
       expect(
         _classify(played: 'e2e4', before: [bestLine, secondLine], after: _cp('e2e4', 50)),
         MoveClassification.best,

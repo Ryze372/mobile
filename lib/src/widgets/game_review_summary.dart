@@ -4,11 +4,8 @@ import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Counts of each classification for both sides, with the accuracy of each side.
-class GameReviewSummaryView extends StatelessWidget {
-  const GameReviewSummaryView({required this.summary, super.key});
-
-  final GameReviewSummary summary;
-
+class const GameReviewSummaryView({required final GameReviewSummary summary, super.key})
+    extends StatelessWidget {
   /// In the order they are listed in the summary.
   static const _rows = [
     MoveClassification.brilliant,
@@ -52,12 +49,8 @@ class GameReviewSummaryView extends StatelessWidget {
   }
 }
 
-class _AccuracyRow extends StatelessWidget {
-  const _AccuracyRow({required this.white, required this.black});
-
-  final double? white;
-  final double? black;
-
+class const _AccuracyRow({required final double? white, required final double? black})
+    extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.titleMedium;
@@ -86,13 +79,11 @@ class _AccuracyRow extends StatelessWidget {
   }
 }
 
-class _CountRow extends StatelessWidget {
-  const _CountRow({required this.classification, required this.white, required this.black});
-
-  final MoveClassification classification;
-  final int white;
-  final int black;
-
+class const _CountRow({
+  required final MoveClassification classification,
+  required final int white,
+  required final int black,
+}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final badge = reviewBadgeOf(classification);

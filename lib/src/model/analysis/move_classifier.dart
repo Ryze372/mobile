@@ -40,7 +40,7 @@ const double kBrilliantMinWinPercent = 25.0;
 const double kMissMinWinPercentBefore = 60.0;
 
 /// How a move is judged.
-enum MoveClassification {
+enum MoveClassification() {
   /// A move of the opening book.
   book,
 
@@ -77,75 +77,56 @@ enum MoveClassification {
 
 /// What the classifier needs to know about a move.
 @immutable
-class MoveReviewInput {
-  const MoveReviewInput({
-    required this.mover,
-    required this.playedMove,
-    required this.linesBefore,
-    this.linesAfter,
-    this.isGameOverAfter = false,
-    this.winnerAfter,
-    this.isBook = false,
-    this.isSacrifice = false,
-    this.isRecapture = false,
-    this.opponentPreviousClassification,
-  });
-
+class const MoveReviewInput({
   /// The side that played the move.
-  final Side mover;
+  required final Side mover,
 
   /// The move played, in the notation of the engine: castling is the king moving two squares (see
   /// [SanMove.normalizeUci]), so that it can be compared to the moves of the lines.
-  final UCIMove playedMove;
+  required final UCIMove playedMove,
 
   /// The lines of the engine in the position before the move, best first.
   ///
   /// Two lines at least are needed to tell a great or brilliant move from a best one. Scores are
   /// from white's point of view, as everywhere in [PvData].
-  final IList<PvData> linesBefore;
+  required final IList<PvData> linesBefore,
 
   /// The lines of the engine in the position after the move, best first.
   ///
   /// Only the first one is used. Not needed when the game is over after the move.
-  final IList<PvData>? linesAfter;
+  final IList<PvData>? linesAfter,
 
   /// Whether the move ended the game: checkmate, stalemate or any other draw.
-  final bool isGameOverAfter;
+  final bool isGameOverAfter = false,
 
   /// The winner of the game when [isGameOverAfter], null for a draw.
-  final Side? winnerAfter;
+  final Side? winnerAfter,
 
   /// Whether the move is part of the opening book.
-  final bool isBook;
+  final bool isBook = false,
 
   /// Whether the move gives up material, see `isMaterialSacrifice`.
-  final bool isSacrifice;
+  final bool isSacrifice = false,
 
   /// Whether the move takes back on the square the opponent has just captured on. An obvious
   /// recapture is never great.
-  final bool isRecapture;
+  final bool isRecapture = false,
 
   /// How the move of the opponent just before was judged, null for the first move.
-  final MoveClassification? opponentPreviousClassification;
-}
+  final MoveClassification? opponentPreviousClassification,
+}) {}
 
 /// The verdict on a move, with the numbers it is based on.
 @immutable
-class MoveReview {
-  const MoveReview({
-    required this.classification,
-    required this.winPercentBefore,
-    required this.winPercentAfter,
-  });
-
-  final MoveClassification classification;
+class const MoveReview({
+  required final MoveClassification classification,
 
   /// The win percent of the player before the move, with the engine's best line.
-  final double winPercentBefore;
+  required final double winPercentBefore,
 
   /// The win percent of the player after the move.
-  final double winPercentAfter;
-
+  required final double winPercentAfter,
+}) {
   /// How much win percent the move cost, never negative.
   double get winPercentLoss => math.max(0.0, winPercentBefore - winPercentAfter);
 }
@@ -167,9 +148,7 @@ class MoveReview {
 ///
 /// A move the engine ranks first is never counted as an error, even if the search that follows
 /// it disagrees: the two searches do not go equally deep, and the difference is noise.
-class MoveClassifier {
-  const MoveClassifier();
-
+class const MoveClassifier() {
   /// Judges a move, or returns null when the engine lines it needs are missing.
   MoveReview? classify(MoveReviewInput input) {
     final bestLine = input.linesBefore.firstOrNull;
