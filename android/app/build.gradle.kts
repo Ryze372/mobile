@@ -54,13 +54,16 @@ android {
 
     buildTypes {
         release {
+            // Review build: installable next to the official app (own package id and name), signed
+            // with the debug key since no release keystore is set up here.
+            applicationIdSuffix = ".custom"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName("debug")
         }
         debug {
             applicationIdSuffix = ".debug"

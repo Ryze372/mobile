@@ -22,6 +22,7 @@ import 'package:lichess_mobile/src/view/analysis/analysis_share_screen.dart';
 import 'package:lichess_mobile/src/view/analysis/board_size_toggle_button.dart';
 import 'package:lichess_mobile/src/view/analysis/conditional_premoves.dart';
 import 'package:lichess_mobile/src/view/analysis/game_analysis_board.dart';
+import 'package:lichess_mobile/src/view/analysis/game_review_tab.dart';
 import 'package:lichess_mobile/src/view/analysis/retro_screen.dart';
 import 'package:lichess_mobile/src/view/analysis/server_analysis.dart';
 import 'package:lichess_mobile/src/view/analysis/tree_view.dart';
@@ -241,6 +242,7 @@ class _TabbedBodyState() extends State<_TabbedBody> with SingleTickerProviderSta
       AnalysisTab.explorer,
       AnalysisTab.moves,
       if (widget.options case ArchivedGame()) AnalysisTab.summary,
+      if (widget.options case ArchivedGame()) AnalysisTab.review,
       if (widget.showMoveTimes) AnalysisTab.moveTimes,
       if (widget.options case ActiveCorrespondenceGame()) AnalysisTab.conditionalPremoves,
     ];
@@ -421,6 +423,7 @@ class const _Body({
                   : null,
               onRequestServerAnalysis: ref.read(ctrlProvider.notifier).requestServerAnalysis,
             ),
+          if (options case ArchivedGame()) GameReviewTab(options),
           if (tabs.contains(AnalysisTab.moveTimes))
             ListView(
               children: [

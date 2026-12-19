@@ -6,6 +6,7 @@ import 'package:fast_immutable_collections/fast_immutable_collections.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lichess_mobile/src/model/account/account_preferences.dart';
+import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
 import 'package:lichess_mobile/src/model/common/node.dart';
 import 'package:lichess_mobile/src/model/common/uci.dart';
 import 'package:lichess_mobile/src/styles/lichess_colors.dart';
@@ -15,6 +16,7 @@ import 'package:lichess_mobile/src/utils/l10n_context.dart';
 import 'package:lichess_mobile/src/utils/rate_limit.dart';
 import 'package:lichess_mobile/src/widgets/adaptive_bottom_sheet.dart';
 import 'package:lichess_mobile/src/widgets/feedback.dart';
+import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
 import 'package:lichess_mobile/src/widgets/list.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -154,6 +156,11 @@ class const DebouncedPgnTreeView({
   ///
   /// Either [PgnTreeDisplayMode.twoColumn] or [PgnTreeDisplayMode.inlineNotation].
   final PgnTreeDisplayMode displayMode = PgnTreeDisplayMode.twoColumn,
+
+  /// The game review classification of each move, by ply of the position after it.
+  ///
+  /// Shown in place of the NAG annotation of the move, when there is one.
+  final IMap<int, MoveClassification>? reviewClassifications,
 }) extends ConsumerStatefulWidget {
   @override
   ConsumerState<DebouncedPgnTreeView> createState() => _DebouncedPgnTreeViewState();
@@ -255,6 +262,7 @@ class _DebouncedPgnTreeViewState() extends ConsumerState<DebouncedPgnTreeView> {
         showTopDivider: widget.showTopDivider,
         displayMode: widget.displayMode,
         notifier: widget.notifier,
+        reviewClassifications: widget.reviewClassifications,
       ),
     );
   }
@@ -295,6 +303,9 @@ typedef _PgnTreeViewParams = ({
 
   /// Callbacks for when the user interacts with the tree view, e.g. selecting a different move.
   PgnTreeNotifier? notifier,
+
+  /// The game review classification of each move, by ply. See [DebouncedPgnTreeView].
+  IMap<int, MoveClassification>? reviewClassifications,
 });
 
 /// Filter node children when computer analysis is disabled
@@ -466,7 +477,8 @@ class _PgnTreeViewState() extends State<_PgnTreeView> {
           oldWidget.params.shouldShowComputerAnalysis != widget.params.shouldShowComputerAnalysis ||
           oldWidget.params.shouldShowComments != widget.params.shouldShowComments ||
           oldWidget.params.shouldShowAnnotations != widget.params.shouldShowAnnotations ||
-          oldWidget.params.displayMode != widget.params.displayMode,
+          oldWidget.params.displayMode != widget.params.displayMode ||
+          oldWidget.params.reviewClassifications != widget.params.reviewClassifications,
     );
   }
 
@@ -1175,11 +1187,12 @@ class const InlineMove({
     final san = branch.sanMove.san.startsWith('P')
         ? branch.sanMove.san.substring(1)
         : branch.sanMove.san;
-    final moveWithNag =
-        san +
-        (branch.nags != null && params.shouldShowAnnotations
-            ? moveAnnotationChar(branch.nags!)
-            : '');
+    final review = params.reviewClassifications?[branch.position.ply];
+    final reviewSymbol = review == null ? null : reviewBadgeOf(review)?.symbol;
+    final nagSymbol = branch.nags != null && params.shouldShowAnnotations
+        ? moveAnnotationChar(branch.nags!)
+        : '';
+    final moveWithNag = san + (reviewSymbol ?? nagSymbol);
 
     final nag = params.shouldShowAnnotations ? branch.nags?.firstOrNull : null;
     final ply = branch.position.ply;

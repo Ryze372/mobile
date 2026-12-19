@@ -4,6 +4,8 @@ import 'package:fast_immutable_collections/fast_immutable_collections.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lichess_mobile/src/model/analysis/analysis_controller.dart';
 import 'package:lichess_mobile/src/model/analysis/analysis_preferences.dart';
+import 'package:lichess_mobile/src/model/analysis/game_review_provider.dart';
+import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
 import 'package:lichess_mobile/src/model/engine/position_evaluator.dart';
 import 'package:lichess_mobile/src/model/settings/board_preferences.dart';
 import 'package:lichess_mobile/src/view/analysis/analysis_board.dart';
@@ -20,6 +22,10 @@ class const GameAnalysisBoard({
 
 class _GameAnalysisBoardState()
     extends AnalysisBoardState<GameAnalysisBoard, AnalysisState, AnalysisPrefs> {
+  @override
+  IMap<int, MoveClassification>? get reviewClassifications =>
+      ref.watch(gameReviewProvider(widget.options).select((review) => review.classificationByPly));
+
   @override
   AnalysisState? readCurrentState() => ref.read(analysisControllerProvider(widget.options)).value;
 

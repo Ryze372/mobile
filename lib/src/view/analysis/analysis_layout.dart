@@ -36,6 +36,7 @@ enum AnalysisTab(final IconData icon) {
   explorer(Icons.explore),
   moves(LichessIcons.flow_cascade),
   summary(Icons.area_chart),
+  review(Icons.fact_check),
   moveTimes(Icons.punch_clock),
   conditionalPremoves(Icons.save);
 
@@ -49,6 +50,8 @@ enum AnalysisTab(final IconData icon) {
         return l10n.movesPlayed;
       case AnalysisTab.summary:
         return l10n.computerAnalysis;
+      case AnalysisTab.review:
+        return 'Game Review';
       case AnalysisTab.moveTimes:
         return l10n.moveTimes;
       case AnalysisTab.conditionalPremoves:

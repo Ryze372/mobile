@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lichess_mobile/src/constants.dart';
 import 'package:lichess_mobile/src/model/analysis/common_analysis_prefs.dart';
 import 'package:lichess_mobile/src/model/analysis/common_analysis_state.dart';
+import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
 import 'package:lichess_mobile/src/model/common/chess.dart';
 import 'package:lichess_mobile/src/model/common/eval.dart';
 import 'package:lichess_mobile/src/model/engine/engine_utils.dart';
@@ -15,6 +16,7 @@ import 'package:lichess_mobile/src/model/engine/position_evaluator.dart';
 import 'package:lichess_mobile/src/model/settings/board_preferences.dart';
 import 'package:lichess_mobile/src/styles/lichess_colors.dart';
 import 'package:lichess_mobile/src/view/analysis/game_analysis_board.dart';
+import 'package:lichess_mobile/src/widgets/game_review_badge.dart';
 import 'package:lichess_mobile/src/view/analysis/retro_screen.dart';
 import 'package:lichess_mobile/src/view/broadcast/broadcast_game_screen.dart';
 import 'package:lichess_mobile/src/view/study/study_screen.dart';
@@ -46,6 +48,11 @@ abstract class AnalysisBoardState<
 
   /// Whether the annotations should be shown on the board.
   bool get showAnnotations;
+
+  /// The game review classification of each move, by ply, once a review has been run.
+  ///
+  /// A review mark replaces the NAG annotation of the move on the board.
+  IMap<int, MoveClassification>? get reviewClassifications => null;
 
   bool get showEndgameGlyphs => false;
 
@@ -237,7 +244,13 @@ abstract class AnalysisBoardState<
     final boardPrefs = ref.watch(boardPreferencesProvider);
 
     final currentNode = analysisState.currentNode;
-    final annotation = showAnnotations ? makeAnnotation(currentNode.nags) : null;
+    final reviewClassification = reviewClassifications?[currentNode.position.ply];
+    final reviewBadge = reviewClassification != null
+        ? reviewBadgeOf(reviewClassification)
+        : null;
+    final annotation = reviewBadge != null
+        ? Annotation(symbol: reviewBadge.symbol, color: reviewBadge.color)
+        : (showAnnotations ? makeAnnotation(currentNode.nags) : null);
     final sanMove = currentNode.sanMove;
 
     final position = analysisState.currentPosition;
