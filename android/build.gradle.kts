@@ -53,6 +53,15 @@ gradle.afterProject {
     }
 }
 
+// Android lint crashes inside its own analysis of firebase_core's sources (an internal lint
+// error, not a problem in the code), which fails `flutter build apk --release`. The release
+// vital lint check is skipped; analysis and tests are unaffected.
+subprojects {
+    tasks.matching { it.name.startsWith("lintVital") }.configureEach {
+        enabled = false
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
