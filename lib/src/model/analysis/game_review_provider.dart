@@ -5,6 +5,7 @@ import 'package:fast_immutable_collections/fast_immutable_collections.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lichess_mobile/src/model/analysis/analysis_controller.dart';
 import 'package:lichess_mobile/src/model/analysis/game_review.dart';
+import 'package:lichess_mobile/src/model/analysis/move_classifier.dart';
 import 'package:lichess_mobile/src/model/common/eval.dart';
 import 'package:lichess_mobile/src/model/common/node.dart';
 import 'package:lichess_mobile/src/model/common/uci.dart';
@@ -94,7 +95,7 @@ class GameReviewNotifier(final AnalysisOptions options) extends Notifier<GameRev
     if (state.isRunning) return;
 
     final analysisState = ref.read(analysisControllerProvider(options)).requireValue;
-    final tree = ref.read(analysisControllerProvider(options).notifier).positionTree;
+    final tree = ref.read(analysisControllerProvider(options).notifier).fullTree;
     final context = analysisState.evaluationContext;
 
     final moves = _mainlineMoves(tree);

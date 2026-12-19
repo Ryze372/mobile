@@ -244,7 +244,8 @@ abstract class AnalysisBoardState<
     final boardPrefs = ref.watch(boardPreferencesProvider);
 
     final currentNode = analysisState.currentNode;
-    final reviewClassification = reviewClassifications?[currentNode.position.ply];
+    final currentPly = analysisState.currentPosition?.ply;
+    final reviewClassification = currentPly == null ? null : reviewClassifications?[currentPly];
     final reviewBadge = reviewClassification != null
         ? reviewBadgeOf(reviewClassification)
         : null;

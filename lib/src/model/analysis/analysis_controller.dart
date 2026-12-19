@@ -147,6 +147,9 @@ class AnalysisController(final AnalysisOptions options)
   @protected
   Root get positionTree => _root;
 
+  /// The whole analysis tree, for the game review. Not protected, unlike [positionTree].
+  Root get fullTree => _root;
+
   GameRepository get _gameRepository => ref.read(gameRepositoryProvider);
 
   @override
