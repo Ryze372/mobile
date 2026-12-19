@@ -30,7 +30,7 @@ class const MainlineMove({
 
   /// Whether the move is known to the opening book, see [MoveReviewInput.isBook].
   required final bool isBook,
-}) {}
+});
 
 /// A judged move of the mainline.
 @immutable

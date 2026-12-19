@@ -114,7 +114,7 @@ class const MoveReviewInput({
 
   /// How the move of the opponent just before was judged, null for the first move.
   final MoveClassification? opponentPreviousClassification,
-}) {}
+});
 
 /// The verdict on a move, with the numbers it is based on.
 @immutable
